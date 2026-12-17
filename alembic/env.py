@@ -20,12 +20,10 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-database_url = os.getenv("DATABASE_URL")
-
-if not database_url:
-    raise RuntimeError(
-        "DATABASE_URL is missing. Configure it in the root .env file."
-    )
+database_url = os.getenv(
+    "DATABASE_URL",
+    "sqlite:///./openproctor.db",
+)
 
 # Escape percent signs for ConfigParser interpolation.
 config.set_main_option(

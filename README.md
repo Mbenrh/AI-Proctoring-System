@@ -28,6 +28,21 @@ Copy `.env.example` to `.env` and replace every placeholder:
 
 Never commit `.env`, database files, API keys, private face data, model weights, or dataset exports.
 
+## One-command setup
+
+```powershell
+.\setup.ps1
+.\start.ps1
+```
+
+The setup script creates a local virtual environment and `.env` only when those
+paths do not exist. It does not overwrite an existing environment file or
+database. It creates a fresh SQLite database, downloads and verifies the
+approved YuNet model, installs the dashboard dependencies, and applies Alembic
+migrations.
+
+Optional GazeMap and trained head-pose assets are not downloaded or required.
+
 ## PostgreSQL setup
 
 ```powershell

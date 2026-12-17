@@ -22,6 +22,6 @@ GAZE_PITCH_THRESHOLD_DEG = float(os.getenv("GAZE_PITCH_THRESHOLD_DEG", "15"))
 DISTRACTION_DURATION_SECONDS = float(os.getenv("DISTRACTION_DURATION_SECONDS", "5"))
 FACE_MISSING_REVIEW_SECONDS = float(os.getenv("FACE_MISSING_REVIEW_SECONDS", "5"))
 API_TITLE = os.getenv("API_TITLE", "AI Proctoring Engine")
-ENABLE_GAZEMAP = os.getenv("ENABLE_GAZEMAP", "true").lower() in {
+ENABLE_GAZEMAP = os.getenv("ENABLE_GAZEMAP", "false").lower() in {
     "1", "true", "yes", "on"
 }

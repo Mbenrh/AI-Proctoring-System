@@ -1,6 +1,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -21,13 +22,20 @@ from api.services.proctoring_engine import engine
 from api.integration import router as integration_router, require_api_key
 
 
+logger = logging.getLogger("ai_proctoring.api")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("[API] Initializing AI Proctoring Engine...")
-
-    engine.initialize()
-
-    print("[API] Engine initialized successfully.")
+    try:
+        engine.initialize()
+    except FileNotFoundError as exc:
+        print(f"[API] Engine not ready: {exc}")
+    except RuntimeError as exc:
+        print(f"[API] Engine not ready: {exc}")
+    else:
+        print("[API] Engine initialized successfully.")
 
     yield
 
@@ -87,6 +95,33 @@ async def health():
     }
 
 
+@app.get("/ready")
+async def readiness():
+    missing_models = []
+    if not config.YUNET_MODEL_PATH.exists():
+        missing_models.append(str(config.YUNET_MODEL_PATH))
+
+    if missing_models:
+        return {
+            "status": "not_ready",
+            "missing_models": missing_models,
+            "mandatory": True,
+        }
+
+    if not engine.initialized:
+        return {
+            "status": "not_ready",
+            "missing_models": [],
+            "mandatory": False,
+        }
+
+    return {
+        "status": "ready",
+        "missing_models": [],
+        "mandatory": False,
+    }
+
+
 # --------------------------------------------------
 # FRAME ANALYSIS
 # --------------------------------------------------
@@ -121,6 +156,12 @@ async def analyze_frame(
             detail="Uploaded image is empty.",
         )
 
+    if len(image_bytes) > 8 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="Uploaded image exceeds 8 MB.",
+        )
+
     try:
         result = await asyncio.to_thread(
             engine.analyze_bytes,
@@ -137,11 +178,10 @@ async def analyze_frame(
         ) from exc
 
     except Exception as exc:
-        print(f"[API] Frame analysis error: {exc}")
-
+        logger.exception("Frame analysis failed")
         raise HTTPException(
             status_code=500,
-            detail=str(exc),
+            detail="Frame analysis failed.",
         ) from exc
 
 

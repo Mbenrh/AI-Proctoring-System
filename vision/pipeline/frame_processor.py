@@ -5,42 +5,72 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from vision.gaze_estimation.gazemap_adapter import GazeMapAdapter
+from vision.head_pose.head_pose_estimation import estimate_head_pose
 from vision.pipeline.head_pose_adapter import HeadPoseAdapter
 from vision.pipeline.observations import FrameObservation
 
 
 class FrameProcessor:
     """
-    Combines YuNet face detection, head-pose estimation,
-    optional GazeMap gaze estimation and FrameObservation.
+    Combines:
+    - YuNet face detection
+    - Trained head-pose estimation (preferred)
+    - YuNet + solvePnP head-pose fallback
+    - Optional GazeMap gaze estimation
+    - FrameObservation generation
 
-    Version 1 deliberately associates observations only when
-    exactly one face is detected in the frame.
+    Observations are associated only when exactly one face
+    is detected in the frame.
     """
 
     def __init__(
         self,
         detector,
-        gazemap_adapter: Optional[GazeMapAdapter] = None,
+        gazemap_adapter=None,
         head_pose_adapter: Optional[HeadPoseAdapter] = None,
         enable_gazemap: bool = True,
     ):
         self.detector = detector
         self.enable_gazemap = enable_gazemap
 
+        # Initialize optional gaze estimator.
         self.gazemap = None
-        if self.enable_gazemap:
-            self.gazemap = gazemap_adapter or GazeMapAdapter()
 
+        if self.enable_gazemap:
+            try:
+                if gazemap_adapter is not None:
+                    self.gazemap = gazemap_adapter
+                else:
+                    from vision.gaze_estimation.gazemap_adapter import (
+                        GazeMapAdapter,
+                    )
+
+                    self.gazemap = GazeMapAdapter()
+
+            except (
+                ImportError,
+                ModuleNotFoundError,
+                FileNotFoundError,
+            ) as exc:
+                self.gazemap = None
+                self.enable_gazemap = False
+
+                print(
+                    "[FrameProcessor] GazeMap disabled because optional "
+                    f"research assets are unavailable: {exc}"
+                )
+
+        # Trained head-pose estimator.
+        # YuNet solvePnP is used automatically if this is unavailable.
         self.head_pose = head_pose_adapter or HeadPoseAdapter()
+
         self.initialized = False
 
     def initialize(self):
         if self.initialized:
             return
 
-        if self.enable_gazemap:
+        if self.enable_gazemap and self.gazemap is not None:
             self.gazemap.initialize()
 
         self.head_pose.initialize()
@@ -52,9 +82,10 @@ class FrameProcessor:
     @staticmethod
     def _make_square_crop(frame, face, padding_ratio=0.35):
         """
-        Approximate the training square crop using YuNet's
-        bounding box. This is not identical to the original
-        landmark-based training crop.
+        Construct a padded square face crop using YuNet's
+        bounding box.
+
+        This crop is used by the trained head-pose model.
         """
 
         image_height, image_width = frame.shape[:2]
@@ -104,15 +135,123 @@ class FrameProcessor:
 
         return crop
 
+    def _estimate_head_pose(self, frame, face, width, height):
+        """
+        Estimate head pose using the following priority:
+
+        1. Optional trained head-pose model.
+        2. YuNet facial landmarks + OpenCV solvePnP.
+
+        Returns:
+            (pose_dict, source)
+
+        pose_dict contains:
+            pitch_deg
+            yaw_deg
+            roll_deg
+        """
+
+        face_crop = self._make_square_crop(frame, face)
+
+        # ----------------------------------------------------
+        # 1. Try the trained head-pose model.
+        # ----------------------------------------------------
+
+        if face_crop is not None:
+            try:
+                model_pose = self.head_pose.estimate(face_crop)
+
+                if model_pose.get("available"):
+                    values = [
+                        model_pose.get("pitch_deg"),
+                        model_pose.get("yaw_deg"),
+                        model_pose.get("roll_deg"),
+                    ]
+
+                    if all(value is not None for value in values):
+                        values = np.asarray(values, dtype=np.float64)
+
+                        if np.isfinite(values).all():
+                            return (
+                                {
+                                    "pitch_deg": float(values[0]),
+                                    "yaw_deg": float(values[1]),
+                                    "roll_deg": float(values[2]),
+                                },
+                                "head_pose_model",
+                            )
+
+                    print(
+                        "[FrameProcessor] Trained model returned "
+                        "invalid angles. Trying YuNet fallback."
+                    )
+
+                else:
+                    print(
+                        "[FrameProcessor] Trained head-pose model "
+                        "unavailable. Trying YuNet fallback."
+                    )
+
+            except Exception as exc:
+                print(
+                    "[FrameProcessor] Trained head-pose estimation "
+                    f"failed: {exc}"
+                )
+
+        # ----------------------------------------------------
+        # 2. Fallback: YuNet landmarks + solvePnP.
+        # ----------------------------------------------------
+
+        try:
+            fallback_pose = estimate_head_pose(
+                face,
+                width,
+                height,
+            )
+
+            if fallback_pose is not None:
+                values = [
+                    fallback_pose.get("pitch"),
+                    fallback_pose.get("yaw"),
+                    fallback_pose.get("roll"),
+                ]
+
+                if all(value is not None for value in values):
+                    values = np.asarray(values, dtype=np.float64)
+
+                    if np.isfinite(values).all():
+                        return (
+                            {
+                                "pitch_deg": float(values[0]),
+                                "yaw_deg": float(values[1]),
+                                "roll_deg": float(values[2]),
+                            },
+                            "yunet_solvepnp",
+                        )
+
+        except Exception as exc:
+            print(
+                "[FrameProcessor] YuNet solvePnP fallback failed: "
+                f"{exc}"
+            )
+
+        return None, None
+
     def process(self, frame, timestamp_ms: Optional[int] = None):
         if not self.initialized:
-            raise RuntimeError("Call initialize() before process().")
+            raise RuntimeError(
+                "Call initialize() before process()."
+            )
 
         if frame is None or not isinstance(frame, np.ndarray):
-            raise ValueError("frame must be a valid NumPy image.")
+            raise ValueError(
+                "frame must be a valid NumPy image."
+            )
 
         if frame.ndim != 3 or frame.shape[2] != 3:
-            raise ValueError("Expected a three-channel BGR frame.")
+            raise ValueError(
+                "Expected a three-channel BGR frame."
+            )
 
         if timestamp_ms is None:
             timestamp_ms = int(time.monotonic() * 1000)
@@ -125,6 +264,7 @@ class FrameProcessor:
         )
 
         height, width = frame.shape[:2]
+
         self.detector.setInputSize((width, height))
 
         _, faces = self.detector.detect(frame)
@@ -134,44 +274,59 @@ class FrameProcessor:
 
         observation.face_detected = len(faces) > 0
 
+        # ----------------------------------------------------
+        # Face association.
+        # ----------------------------------------------------
+
         if len(faces) != 1:
             observation.quality["face_count"] = len(faces)
+
             observation.quality["association_status"] = (
-                "no_face" if len(faces) == 0
+                "no_face"
+                if len(faces) == 0
                 else "ambiguous_multiple_faces"
             )
+
             return observation
 
         face = faces[0]
 
-        # Head-pose estimation
-        face_crop = self._make_square_crop(frame, face)
+        # ----------------------------------------------------
+        # Head-pose estimation.
+        # ----------------------------------------------------
 
-        if face_crop is not None:
-            try:
-                pose = self.head_pose.estimate(face_crop)
+        pose, pose_source = self._estimate_head_pose(
+            frame,
+            face,
+            width,
+            height,
+        )
 
-                if pose.get("available"):
-                    observation.set_head_pose(
-                        pitch_deg=pose["pitch_deg"],
-                        yaw_deg=pose["yaw_deg"],
-                        roll_deg=pose["roll_deg"],
-                        confidence=None,
-                    )
-                else:
-                    observation.quality["head_pose_reason"] = (
-                        pose.get("reason", "Prediction unavailable")
-                    )
+        if pose is not None:
+            observation.set_head_pose(
+                pitch_deg=pose["pitch_deg"],
+                yaw_deg=pose["yaw_deg"],
+                roll_deg=pose["roll_deg"],
+                confidence=None,
+            )
 
-            except Exception as exc:
-                observation.quality["head_pose_error"] = str(exc)
+            # Record the actual estimator used.
+            observation.head_pose.source = pose_source
+
+            observation.quality["head_pose_source"] = pose_source
 
         else:
             observation.quality["head_pose_reason"] = (
-                "Could not construct a valid face crop"
+                "Both trained and YuNet solvePnP estimators "
+                "failed or returned invalid measurements."
             )
 
-        # Optional GazeMap gaze estimation
+            observation.quality["head_pose_source"] = None
+
+        # ----------------------------------------------------
+        # Optional GazeMap gaze estimation.
+        # ----------------------------------------------------
+
         if self.enable_gazemap and self.gazemap is not None:
             try:
                 gaze = self.gazemap.estimate(
@@ -180,20 +335,37 @@ class FrameProcessor:
                 )
 
                 if gaze.get("gaze_available"):
-                    combined = gaze["combined_gaze"]
+                    combined = gaze.get("combined_gaze") or {}
 
-                    observation.gaze.available = True
-                    observation.gaze.pitch_deg = combined["pitch_deg"]
-                    observation.gaze.yaw_deg = combined["yaw_deg"]
-                    observation.gaze.confidence = None
+                    gaze_pitch = combined.get("pitch_deg")
+                    gaze_yaw = combined.get("yaw_deg")
 
-                    observation.quality["gaze_eyes"] = gaze.get(
-                        "eyes", {}
-                    )
+                    if (
+                        gaze_pitch is not None
+                        and gaze_yaw is not None
+                        and np.isfinite(
+                            [gaze_pitch, gaze_yaw]
+                        ).all()
+                    ):
+                        observation.gaze.available = True
+                        observation.gaze.pitch_deg = float(gaze_pitch)
+                        observation.gaze.yaw_deg = float(gaze_yaw)
+                        observation.gaze.confidence = None
+                        observation.gaze.source = "gazemap"
+
+                        observation.quality["gaze_eyes"] = gaze.get(
+                            "eyes", {}
+                        )
+
+                    else:
+                        observation.quality["gaze_reason"] = (
+                            "GazeMap returned invalid gaze angles."
+                        )
 
                 else:
                     observation.quality["gaze_reason"] = gaze.get(
-                        "reason", "Gaze unavailable"
+                        "reason",
+                        "Gaze unavailable",
                     )
 
             except Exception as exc:
@@ -201,12 +373,25 @@ class FrameProcessor:
 
         else:
             observation.quality["gaze_reason"] = (
-                "Gaze estimation disabled"
+                "Gaze estimation disabled or unavailable."
             )
 
+        # ----------------------------------------------------
+        # Measurement quality metadata.
+        # ----------------------------------------------------
+
         observation.quality["face_count"] = 1
+
         observation.quality["association_status"] = (
             "single_face_frame"
+        )
+
+        observation.quality["head_pose_available"] = (
+            observation.head_pose.available
+        )
+
+        observation.quality["gaze_available"] = (
+            observation.gaze.available
         )
 
         return observation
@@ -216,4 +401,5 @@ class FrameProcessor:
             self.gazemap.close()
 
         self.head_pose.close()
+
         self.initialized = False

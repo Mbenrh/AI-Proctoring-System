@@ -1,28 +1,19 @@
-
 from pathlib import Path
 
 import cv2
 import numpy as np
-import torch
-from PIL import Image
-from torchvision import transforms
-
-from vision.models.head_pose_model import HeadPoseModel
 
 
 class HeadPoseAdapter:
     """
-    Inference adapter for the trained MobileNetV3 head-pose model.
+    Optional adapter for a separately approved head-pose checkpoint.
 
-    Input: BGR face crop.
-    Output: pitch, yaw and roll in degrees.
-
-    Face detection and cropping are handled by the caller.
+    Face detection remains available when PyTorch or the checkpoint is absent.
+    This avoids silently claiming head-pose inference without a local model.
     """
 
     def __init__(self, device="auto", checkpoint_path=None):
         self.vision_dir = Path(__file__).resolve().parents[1]
-
         self.checkpoint_path = (
             Path(checkpoint_path)
             if checkpoint_path
@@ -32,17 +23,35 @@ class HeadPoseAdapter:
             / "checkpoints"
             / "best_head_pose_model.pth"
         )
+        self.device = None
+        self.model = None
+        self.torch = None
+        self.transform = None
+        self.available = False
 
-        if device == "auto":
+    def initialize(self):
+        if self.available or self.model is not None:
+            return
+
+        try:
+            import torch
+            from torchvision import transforms
+
+            from vision.models.head_pose_model import HeadPoseModel
+        except (ImportError, ModuleNotFoundError):
+            self.available = False
+            print(
+                "[HeadPose] Optional trained head-pose model unavailable; "
+                "continuing with face detection only."
+            )
+            return
+
+        self.torch = torch
+        if self.device is None:
             self.device = torch.device(
                 "cuda" if torch.cuda.is_available() else "cpu"
             )
-        else:
-            self.device = torch.device(device)
 
-        self.model = None
-
-        # Same resize and ImageNet normalization as training.
         self.transform = transforms.Compose([
             transforms.ToPILImage(),
             transforms.Resize((224, 224)),
@@ -53,15 +62,13 @@ class HeadPoseAdapter:
             ),
         ])
 
-    def initialize(self):
-        if self.model is not None:
-            return
-
         if not self.checkpoint_path.exists():
-            raise FileNotFoundError(
-                f"Head-pose checkpoint not found: "
-                f"{self.checkpoint_path}"
+            self.available = False
+            print(
+                "[HeadPose] Optional checkpoint not found; continuing "
+                "without trained head-pose prediction."
             )
+            return
 
         checkpoint = torch.load(
             self.checkpoint_path,
@@ -75,31 +82,22 @@ class HeadPoseAdapter:
             )
 
         self.model = HeadPoseModel(pretrained=False)
-
-        self.model.load_state_dict(
-            checkpoint["model_state_dict"]
-        )
-
+        self.model.load_state_dict(checkpoint["model_state_dict"])
         self.model.to(self.device)
         self.model.eval()
+        self.available = True
 
         print(
             f"[HeadPose] Model loaded on {self.device}. "
             f"Checkpoint epoch: {checkpoint.get('epoch', 'unknown')}"
         )
 
-        if "validation_mae" in checkpoint:
-            print(
-                "[HeadPose] Validation MAE: "
-                f"{checkpoint['validation_mae']:.3f} degrees"
-            )
-
-    @torch.inference_mode()
     def estimate(self, face_crop):
-        if self.model is None:
-            raise RuntimeError(
-                "Call initialize() before estimate()."
-            )
+        if not self.available or self.model is None:
+            return {
+                "available": False,
+                "reason": "Optional head-pose model not initialized",
+            }
 
         if face_crop is None or not isinstance(face_crop, np.ndarray):
             raise ValueError("face_crop must be a valid NumPy image.")
@@ -110,15 +108,12 @@ class HeadPoseAdapter:
         if face_crop.size == 0:
             raise ValueError("Face crop is empty.")
 
-        face_rgb = cv2.cvtColor(
-            face_crop,
-            cv2.COLOR_BGR2RGB,
-        )
-
+        face_rgb = cv2.cvtColor(face_crop, cv2.COLOR_BGR2RGB)
         image_tensor = self.transform(face_rgb).unsqueeze(0)
         image_tensor = image_tensor.to(self.device)
 
-        prediction = self.model(image_tensor)
+        with self.torch.inference_mode():
+            prediction = self.model(image_tensor)
 
         values = prediction.squeeze(0).cpu().numpy()
 
@@ -129,7 +124,6 @@ class HeadPoseAdapter:
             }
 
         pitch, yaw, roll = values.tolist()
-
         return {
             "available": True,
             "pitch_deg": float(pitch),
@@ -139,6 +133,7 @@ class HeadPoseAdapter:
 
     def close(self):
         self.model = None
-
-        if self.device.type == "cuda":
-            torch.cuda.empty_cache()
+        self.available = False
+        if self.device is not None and getattr(self.device, "type", None) == "cuda":
+            if self.torch is not None:
+                self.torch.cuda.empty_cache()

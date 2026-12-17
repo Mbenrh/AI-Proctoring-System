@@ -98,3 +98,64 @@ vision/known_faces/
 vision/calibration*.json
 external/GazeMap/calibration*.json
 external/GazeMap/heatmaps/
+# Python environments
+.venv/
+**/.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Node dependencies
+node_modules/
+**/node_modules/
+dist/
+build/
+
+# Local databases and secrets
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+
+# Research datasets and archives
+datasets/
+vision/datasets/
+archives/
+external/GazeMap/MPIIGaze.zip
+*.zip
+
+# Experiments and generated results
+vision/experiments/results/
+vision/experiments/checkpoints/
+*.pth
+*.pt
+*.onnx
+*.tflite
+
+# Backups
+*.backup
+*.backup_*
+*.before_*
+
+# Generated verification files
+openapi-check.json
+project_tree.txt
+vision_structure.txt
+
+# Python testing
+.pytest_cache/
+.coverage
+htmlcov/
+# Python generated files
+__pycache__/
+*.py[cod]
+
+# Research experiment outputs
+vision/experiments/results/
+vision/experiments/checkpoints/
+vision/experiments/
+# Required production model for Core proctoring
+!vision/models/
+!vision/models/face_detection_yunet_2023mar.onnx
