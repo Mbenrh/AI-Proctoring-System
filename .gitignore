@@ -1,0 +1,100 @@
+# Secrets and environment configuration
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+**/.venv/
+**/venv/
+
+# IDEs
+.vscode/
+.idea/
+
+# Generated outputs and private data
+vision/outputs/
+vision/known_faces/
+backup_before_opensource/
+
+# Large research datasets
+vision/datasets/AFLW2000-3D/
+vision/datasets/300W_LP/
+external/GazeMap/MPIIGaze.zip
+
+# Trained model weights and binaries
+*.onnx
+*.pth
+*.pt
+
+# GazeMap pretrained weights
+external/GazeMap/results/final/models/
+
+# Archives and temporary project exports
+vision.zip
+*.log
+*.dump
+*.pem
+*.key
+*.sql
+archives/
+backups/
+archive/
+private_archive/
+.DS_Store
+Thumbs.db
+
+# Local databases and generated application data
+*.sqlite3
+*.db
+db.sqlite3
+media/
+staticfiles/
+
+# Internal research exports - retain locally, do not publish
+architecture_review.txt
+decision_engine_review.txt
+gazemap_inference_code.txt
+head_pose_training_details.txt
+project_tree.txt
+vision_calibration_code.txt
+vision_core_code.txt
+vision_source_files.txt
+vision_structure.txt
+
+# GazeMap user-specific calibration and generated data
+external/GazeMap/calibration*.json
+external/GazeMap/heatmaps/
+
+# Independent nested repositories
+/backend/
+/external/GazeMap/
+external/GazeMap/inspection.txt
+external/GazeMap/__pycache__/
+external/GazeMap/results/train_log.txt
+
+# Private uploads, biometric data, calibration, and reports
+media/
+uploads/
+evidence/
+known_faces/
+*.env
+.env
+.env.*
+!.env.example
+vision/known_faces/
+vision/calibration*.json
+external/GazeMap/calibration*.json
+external/GazeMap/heatmaps/
